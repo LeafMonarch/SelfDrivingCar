@@ -3,6 +3,7 @@ import ntpath
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+import cv2
 from sklearn.utils import shuffle
 from dotenv import load_dotenv
 
@@ -13,28 +14,90 @@ samples_per_bin = 300
 def main():
     load_dotenv()
     DIR_PATH = os.getenv('DIR_PATH')
-    
+    show_first_image_and_flip(DIR_PATH)
+
+    # 1. Load Data
     data1 = load_data(DIR_PATH, 'driving_log.csv')
-    data2 = load_data(DIR_PATH, 'driving_log_2.csv') 
-    
+    data2 = load_data(DIR_PATH, 'driving_log_2.csv')
+
+    # 2. Balance Data
+
+    # Dataset 1
     bins1, centre1 = bin_and_plot_data(data1, title='Dataset 1 - before balancing')
     balanced1 = balance_data(data1, bins1)
     plot_balanced_data(balanced1, centre1, title='Dataset 1 - after balancing')
 
+    # Dataset 2
     bins2, centre2 = bin_and_plot_data(data2, title='Dataset 2 - before balancing')
     balanced2 = balance_data(data2, bins2)
     plot_balanced_data(balanced2, centre2, title='Dataset 2 - after balancing')
 
+    # 3. Combine Balanced Data
     combined = pd.concat([balanced1, balanced2], ignore_index=True)
 
-    hist, bins_combined = np.histogram(combined['steering'], num_bins)
+    # 4. Flipping the Combined Balanced Data (dataframe only)
+    flipped_combined = flip_data(combined)
+
+    # Concatenate the original combined data with the flipped copies
+    final_combined_data = pd.concat([combined, flipped_combined], ignore_index=True)
+    print(f"There are {len(final_combined_data)} total data samples after we combined them all being flipped.")
+
+    # 5. Plot the Final Augmented Data
+    hist, bins_combined = np.histogram(final_combined_data['steering'], num_bins)
     centre_combined = (bins_combined[:-1] + bins_combined[1:]) * 0.5
 
     plt.figure()
     plt.bar(centre_combined, hist, width=0.05)
-    plt.title('Combined balanced datasets')
+    plt.title('Final Augmented Dataset (Balanced and Flipped)')
     plt.show()
 
+def show_first_image_and_flip(datadir):
+    img_dir = os.path.join(datadir, "IMG")
+
+    # Get a list of image files in the folder  
+    images = [f for f in os.listdir(img_dir) if f.lower().endswith((".jpg"))]
+   
+    # Take the first image in the folder
+    img_path = os.path.join(img_dir, images[0])
+
+    # Reads the image from the directory
+    img = cv2.imread(img_path)
+    if img is None:
+        print("Could not read image:", img_path)
+        return
+
+    # Convert from BGR to RGB just for display purposes at this point
+    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    flipped = cv2.flip(img, 1)
+
+    plt.figure(figsize=(6, 3))
+
+    plt.subplot(1, 2, 1)
+    plt.imshow(img)
+    plt.title("Original")
+    plt.axis("off")
+
+    plt.subplot(1, 2, 2)
+    plt.imshow(flipped)
+    plt.title("Flipped")
+    plt.axis("off")
+
+    plt.tight_layout()
+    plt.show()
+
+
+
+def flip_data(data):
+    flipped_data = data.copy()
+
+    flipped_data['steering'] = flipped_data['steering'] * -1
+
+    flipped_data['center'] = '_flip_' + flipped_data['center'].astype(str)
+    flipped_data['left'] = '_flip_' + flipped_data['left'].astype(str)
+    flipped_data['right'] = '_flip_' + flipped_data['right'].astype(str)
+
+    print(f"There are {len(flipped_data)} are a total of data samples.")
+    return flipped_data
 
 
 def load_steering_img(datadir, data):
