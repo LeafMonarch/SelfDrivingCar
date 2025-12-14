@@ -13,12 +13,12 @@ samples_per_bin = 300
 
 def main():
     load_dotenv()
-    DIR_PATH = os.getenv('DIR_PATH')
-    show_first_image_and_flip(DIR_PATH)
+    DATA_DIR_PATH = os.getenv('DATA_DIR_PATH')
+    show_first_image_and_flip(DATA_DIR_PATH)
 
     # 1. Load Data
-    data1 = load_data(DIR_PATH, 'driving_log.csv')
-    data2 = load_data(DIR_PATH, 'driving_log_2.csv')
+    data1 = load_data(DATA_DIR_PATH, 'driving_log.csv')
+    data2 = load_data(DATA_DIR_PATH, 'driving_log_2.csv')
 
     # 2. Balance Data
 
