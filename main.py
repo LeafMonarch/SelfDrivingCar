@@ -6,15 +6,22 @@ import matplotlib.pyplot as plt
 import cv2
 from sklearn.utils import shuffle
 from dotenv import load_dotenv
-
+import random  
+import matplotlib.image as mpimg
 
 num_bins = 25
 samples_per_bin = 300
+
+CROP_TOP = 24
+CROP_BOTTOM = 7
+CROP_LEFT = 0
+CROP_RIGHT = 0
 
 def main():
     load_dotenv()
     DATA_DIR_PATH = os.getenv('DATA_DIR_PATH')
     show_first_image_and_flip(DATA_DIR_PATH)
+
 
     # 1. Load Data
     data1 = load_data(DATA_DIR_PATH, 'driving_log.csv')
@@ -38,7 +45,7 @@ def main():
     # 4. Flipping the Combined Balanced Data (dataframe only)
     flipped_combined = flip_data(combined)
 
-    # Concatenate the original combined data with the flipped copies
+    show_image_evolution(DATA_DIR_PATH)
     final_combined_data = pd.concat([combined, flipped_combined], ignore_index=True)
     print(f"There are {len(final_combined_data)} total data samples after we combined them all being flipped.")
 
@@ -50,6 +57,64 @@ def main():
     plt.bar(centre_combined, hist, width=0.05)
     plt.title('Final Augmented Dataset (Balanced and Flipped)')
     plt.show()
+
+def show_image_evolution(datadir):
+    img_dir = os.path.join(datadir, "IMG")
+    images = [f for f in os.listdir(img_dir) if f.lower().endswith(".jpg")]
+    img_path = os.path.join(img_dir, random.choice(images))
+
+    original_bgr = cv2.imread(img_path)
+    original = cv2.cvtColor(original_bgr, cv2.COLOR_BGR2RGB)
+
+    flipped = cv2.flip(original, 1)
+
+    processed = img_preprocess(original.copy())
+    cropped = crop_image(processed)
+
+    fig, axs = plt.subplots(2, 2, figsize=(16, 9))
+    fig.suptitle("Image Pre Processing", fontsize=16)
+    fig.tight_layout()
+
+    axs[0, 0].imshow(original)
+    axs[0, 0].set_title("Original (RGB)")
+    axs[0, 0].axis("off")
+
+    axs[0, 1].imshow(flipped)
+    axs[0, 1].set_title("Flipped (RGB)")
+    axs[0, 1].axis("off")
+
+    axs[1, 0].imshow(processed)
+    axs[1, 0].set_title("Preprocessed (YUV + Blur + Resize + Norm)")
+    axs[1, 0].axis("off")
+
+    axs[1, 1].imshow(cropped)
+    axs[1, 1].set_title("Preprocessed + Cropped")
+    axs[1, 1].axis("off")
+
+    plt.show()
+
+def img_preprocess(img):
+    img = cv2.cvtColor(img, cv2.COLOR_RGB2YUV)
+    img = cv2.GaussianBlur(img, (3, 3), 0)
+    img = cv2.resize(img, (200, 66))
+    img = img/255
+    return img
+
+def crop_image(img_rgb):
+    h, w, _ = img_rgb.shape
+    top = CROP_TOP
+    bottom = CROP_BOTTOM
+    left = CROP_LEFT
+    right = CROP_RIGHT
+
+    # Basic safety checks
+    top = max(0, min(top, h - 1))
+    bottom = max(0, min(bottom, h - top - 1))
+    left = max(0, min(left, w - 1))
+    right = max(0, min(right, w - left - 1))
+
+    return img_rgb[top:h - bottom, left:w - right]
+
 
 def show_first_image_and_flip(datadir):
     img_dir = os.path.join(datadir, "IMG")
@@ -63,10 +128,9 @@ def show_first_image_and_flip(datadir):
     # Reads the image from the directory
     img = cv2.imread(img_path)
     if img is None:
-        print("Could not read image:", img_path)
+        print("Could not get images:", img_path)
         return
 
-    # Convert from BGR to RGB just for display purposes at this point
     img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
     flipped = cv2.flip(img, 1)
 
