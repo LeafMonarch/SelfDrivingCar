@@ -208,3 +208,6 @@ __marimo__/
 
 # Data
 Sim1_Data/
+
+# Keras model files
+NNv1.keras
