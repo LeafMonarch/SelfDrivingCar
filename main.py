@@ -9,6 +9,11 @@ from sklearn.model_selection import train_test_split
 from dotenv import load_dotenv
 import random  
 import matplotlib.image as mpimg
+import tensorflow as tf
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import Conv2D, Flatten, Dense, Dropout, Input
+from tensorflow.keras.optimizers import Adam
+
 
 num_bins = 25
 samples_per_bin = 300
@@ -20,7 +25,9 @@ CROP_RIGHT = 0
 
 def main():
     load_dotenv()
-    DATA_DIR_PATH = os.getenv('DATA_DIR_PATH')
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    DATA_DIR_PATH = os.path.join(BASE_DIR, os.getenv('DATA_DIR_PATH'))
+
     show_first_image_and_flip(DATA_DIR_PATH)
 
 
@@ -51,63 +58,28 @@ def main():
 
     print_data_exploration_summary()
 
-    # 4. Flipping the Combined Balanced Data (dataframe only)
-    flipped_combined = flip_data(combined)
+    show_any_image_and_variations(DATA_DIR_PATH)
 
-    show_image_evolution(DATA_DIR_PATH)
-    final_combined_data = pd.concat([combined, flipped_combined], ignore_index=True)
-    print(f"There are {len(final_combined_data)} total data samples after we combined them all being flipped.")
+    model = nvidia_model()
+    train_and_save_model(model, combined, DATA_DIR_PATH)
 
-    # 5. Plot the Final Augmented Data
-    hist, bins_combined = np.histogram(final_combined_data['steering'], num_bins)
-    centre_combined = (bins_combined[:-1] + bins_combined[1:]) * 0.5
 
-    plt.figure()
-    plt.bar(centre_combined, hist, width=0.05)
-    plt.title('Final Augmented Dataset (Balanced and Flipped)')
-    plt.show()
+def nvidia_model(input_shape=(66, 200, 3), lr=1e-3):
+    model = Sequential()
+    model.add(Input(shape=input_shape))
+    model.add(Conv2D(24, (5, 5), strides=(2, 2), activation='elu'))
+    model.add(Conv2D(36, (5, 5), strides=(2, 2), activation='elu'))
+    model.add(Conv2D(48, (5, 5), strides=(2, 2), activation='elu'))
+    model.add(Conv2D(64, (3, 3), activation='elu'))
+    model.add(Conv2D(64, (3, 3), activation='elu'))
+    model.add(Flatten())
+    model.add(Dense(100, activation='elu'))
+    model.add(Dense(50, activation='elu'))
+    model.add(Dense(10, activation='elu'))
+    model.add(Dense(1))
+    model.compile(loss='mse', optimizer=Adam(learning_rate=lr), metrics=['mae'])
+    return model
 
-def show_image_evolution(datadir):
-    img_dir = os.path.join(datadir, "IMG")
-    images = [f for f in os.listdir(img_dir) if f.lower().endswith(".jpg")]
-    img_path = os.path.join(img_dir, random.choice(images))
-
-    original_bgr = cv2.imread(img_path)
-    original = cv2.cvtColor(original_bgr, cv2.COLOR_BGR2RGB)
-
-    flipped = cv2.flip(original, 1)
-
-    processed = img_preprocess(original.copy())
-    cropped = crop_image(processed)
-
-    fig, axs = plt.subplots(2, 2, figsize=(16, 9))
-    fig.suptitle("Image Pre Processing", fontsize=16)
-    fig.tight_layout()
-
-    axs[0, 0].imshow(original)
-    axs[0, 0].set_title("Original (RGB)")
-    axs[0, 0].axis("off")
-
-    axs[0, 1].imshow(flipped)
-    axs[0, 1].set_title("Flipped (RGB)")
-    axs[0, 1].axis("off")
-
-    axs[1, 0].imshow(processed)
-    axs[1, 0].set_title("Preprocessed (YUV + Blur + Resize + Norm)")
-    axs[1, 0].axis("off")
-
-    axs[1, 1].imshow(cropped)
-    axs[1, 1].set_title("Preprocessed + Cropped")
-    axs[1, 1].axis("off")
-
-    plt.show()
-
-def img_preprocess(img):
-    img = cv2.cvtColor(img, cv2.COLOR_RGB2YUV)
-    img = cv2.GaussianBlur(img, (3, 3), 0)
-    img = cv2.resize(img, (200, 66))
-    img = img/255
-    return img
 
 def crop_image(img_rgb):
     h, w, _ = img_rgb.shape
@@ -124,17 +96,152 @@ def crop_image(img_rgb):
 
     return img_rgb[top:h - bottom, left:w - right]
 
+def img_preprocess(img):
+    # expects RGB image (H,W,3)
+    img = crop_image(img)              
+    img = img[60:135, :, :]            
+    img = cv2.cvtColor(img, cv2.COLOR_RGB2YUV)
+    img = cv2.GaussianBlur(img, (3, 3), 0)
+    img = cv2.resize(img, (200, 66))
+    img = img.astype(np.float32) / 255.0
+    return img
+
+# 
+def batch_generator(image_paths, steerings, batch_size, is_training):
+    while True:
+        batch_img = []
+        batch_steering = []
+        for i in range(batch_size):
+            random_index = random.randint(0, len(image_paths) - 1)
+            img = mpimg.imread(image_paths[random_index])
+            steering = float(steerings[random_index])
+
+            # mpimg can load floats in [0,1]
+            if img.dtype != np.uint8:
+                img = (img * 255).astype(np.uint8)
+
+            # flip augmentation
+            if is_training and np.random.rand() < 0.5:
+                img = cv2.flip(img, 1)
+                steering = -steering
+
+            img = img_preprocess(img)   
+            batch_img.append(img)
+            batch_steering.append(steering)
+
+        yield (np.asarray(batch_img), np.asarray(batch_steering))
+
+
+def train_and_save_model(model, data, datadir):
+    image_paths, steerings = load_steering_img(os.path.join(datadir, "IMG"), data)
+
+    X_train, X_valid, y_train, y_valid = train_test_split(
+        image_paths,
+        steerings,
+        test_size=0.2,
+        random_state=42
+    )
+
+    print(model.summary())
+    history = model.fit(
+        batch_generator(X_train, y_train, 100, 1),
+        steps_per_epoch=300,
+        epochs=2,
+        validation_data=batch_generator(X_valid, y_valid, 100, 0),
+        validation_steps=200,
+        verbose=1,
+        shuffle=1
+    )
+
+    model.save("NNv.1.keras")
+
+    plt.figure(figsize=(12, 4))
+
+    plt.subplot(1, 2, 1)
+    plt.plot(history.history['loss'])
+    plt.plot(history.history['val_loss'])
+    plt.legend(['train', 'val'])
+    plt.title('MSE Loss')
+    plt.xlabel('Epoch')
+
+    plt.subplot(1, 2, 2)
+    plt.plot(history.history['mae'])
+    plt.plot(history.history['val_mae'])
+    plt.legend(['train', 'val'])
+    plt.title('Mean Absolute Error')
+    plt.xlabel('Epoch')
+
+    plt.tight_layout()
+    plt.show()
+
+
+def show_any_image_and_variations(datadir):
+    img_dir_1 = os.path.join(datadir, "IMG")
+    img_dir_2 = os.path.join(datadir, "IMG_2")
+
+    candidates = []
+
+    if os.path.isdir(img_dir_1):
+        candidates += [os.path.join(img_dir_1, f) for f in os.listdir(img_dir_1) if f.lower().endswith(".jpg")]
+
+    if os.path.isdir(img_dir_2):
+        candidates += [os.path.join(img_dir_2, f) for f in os.listdir(img_dir_2) if f.lower().endswith(".jpg")]
+
+    if len(candidates) == 0:
+        print("No .jpg images found in IMG or IMG_2")
+        return
+
+    img_path = random.choice(candidates)
+
+    try:
+        img = mpimg.imread(img_path)
+    except Exception as e:
+        print("Could not read image:", img_path)
+        print("Error:", e)
+        return
+
+    if img.dtype != np.uint8:
+        img = (img * 255).astype(np.uint8)
+
+    original = img.copy()
+    flipped = cv2.flip(original, 1)
+
+    processed = img_preprocess(original.copy())
+    processed_flipped = img_preprocess(flipped.copy())
+
+    fig, axs = plt.subplots(2, 2, figsize=(12, 6))
+    fig.suptitle("One Image + Variations", fontsize=14)
+    fig.tight_layout()
+
+    axs[0, 0].imshow(original)
+    axs[0, 0].set_title("Original (RGB)")
+    axs[0, 0].axis("off")
+
+    axs[0, 1].imshow(flipped)
+    axs[0, 1].set_title("Flipped (RGB)")
+    axs[0, 1].axis("off")
+
+    axs[1, 0].imshow(processed)
+    axs[1, 0].set_title("Preprocessed (crop + ROI + pipeline)")
+    axs[1, 0].axis("off")
+
+    axs[1, 1].imshow(processed_flipped)
+    axs[1, 1].set_title("Preprocessed + Flipped")
+    axs[1, 1].axis("off")
+
+    plt.show(block=True)
+
 
 def show_first_image_and_flip(datadir):
     img_dir = os.path.join(datadir, "IMG")
 
-    # Get a list of image files in the folder  
-    images = [f for f in os.listdir(img_dir) if f.lower().endswith((".jpg"))]
-   
-    # Take the first image in the folder
+    images = [f for f in os.listdir(img_dir) if f.lower().endswith(".jpg")]
+    if len(images) == 0:
+        print("No .jpg images found in IMG")
+        return
+
     img_path = os.path.join(img_dir, images[0])
 
-    # Reads the image from the directory
     img = cv2.imread(img_path)
     if img is None:
         print("Could not get images:", img_path)
@@ -159,30 +266,38 @@ def show_first_image_and_flip(datadir):
     plt.show()
 
 
-
-def flip_data(data):
-    flipped_data = data.copy()
-
-    flipped_data['steering'] = flipped_data['steering'] * -1
-
-    flipped_data['center'] = '_flip_' + flipped_data['center'].astype(str)
-    flipped_data['left'] = '_flip_' + flipped_data['left'].astype(str)
-    flipped_data['right'] = '_flip_' + flipped_data['right'].astype(str)
-
-    print(f"There are {len(flipped_data)} are a total of data samples.")
-    return flipped_data
-
-
 def load_steering_img(datadir, data):
     image_path = []
     steerings = []
+
+    base_dir = os.path.dirname(datadir)
+    img_dir_1 = datadir
+    img_dir_2 = os.path.join(base_dir, "IMG_2")
+
+    missing = 0
+
     for i in range(len(data)):
         indexed_data = data.iloc[i]
-        center, left, right = indexed_data.iloc[0], indexed_data.iloc[1], indexed_data.iloc[2]
-        image_path.append(os.path.join(datadir, center.strip()))
-        steerings.append(float(indexed_data.iloc[3]))
+        center = str(indexed_data.iloc[0]).strip()
+        steering = float(indexed_data.iloc[3])
+
+        center_file = path_leaf(center)
+
+        p1 = os.path.join(img_dir_1, center_file)
+        p2 = os.path.join(img_dir_2, center_file)
+
+        if os.path.exists(p1):
+            image_path.append(p1)
+            steerings.append(steering)
+        elif os.path.exists(p2):
+            image_path.append(p2)
+            steerings.append(steering)
+        else:
+            missing += 1
+
     image_paths = np.asarray(image_path)
     steerings = np.array(steerings)
+    print(f"[Data Check] Found {len(image_paths)} images out of {len(data)} rows. Missing: {missing}")
     return image_paths, steerings
 
 
@@ -287,10 +402,8 @@ def plot_training_validation_distribution(y_train, y_valid):
     plt.show()
 
 
-
 def print_data_exploration_summary():
     print("\nDATA EXPLORATION SUMMARY")
-
     print(f"\nSteering angles were divided into {num_bins} bins.")
     print(f"Each bin was capped at a maximum of {samples_per_bin} samples.")
 
@@ -309,16 +422,13 @@ def print_data_exploration_summary():
     print("- Validation samples: 477")
 
     print("\nData augmentation:")
-    print("- Horizontal image flipping was applied.")
-    print("- Dataset size increased from 2382 to 4764 samples.")
-    print("- Flipping improved left–right steering symmetry.")
+    print("- Horizontal image flipping is applied inside batch_generator().")
+    print("- crop_image() is applied to ALL images via img_preprocess().")
 
     print("\nConclusion:")
     print("- Data balancing was required and successfully applied.")
     print("- Training and validation sets have similar steering distributions.")
     print("- No further balancing was required.")
-
-
 
 
 if __name__ == "__main__":
