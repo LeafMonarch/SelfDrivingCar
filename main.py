@@ -34,7 +34,8 @@ def main():
     # 1. Load Data
     data1 = load_data(DATA_DIR_PATH, 'driving_log.csv')
     data2 = load_data(DATA_DIR_PATH, 'driving_log_2.csv')
-    data3 = load_data(DATA_DIR_PATH, 'driving_log_3.csv')
+    data3 = load_data(DATA_DIR_PATH, 'driving_log_3.csv')   # 3 forward-facing, 3 forward-facing zig-zag (10 km/h)
+    data4 = load_data(DATA_DIR_PATH, 'driving_log_4.csv')   # 3 backward-facing, 3 backward-facing zig-zag (5 km/h)
 
     # 2. Balance Data
 
@@ -53,12 +54,18 @@ def main():
     balanced3 = balance_data(data3, bins3)
     plot_balanced_data(balanced3, centre3, title='Dataset 3 - after balancing')
 
+    # Dataset 4
+    bins4, centre4 = bin_and_plot_data(data4, title='Dataset 4 - before balancing')
+    balanced4 = balance_data(data4, bins4)
+    plot_balanced_data(balanced4, centre4, title='Dataset 4 - after balancing')
+
     explore_dataset_sizes(balanced1, "Dataset 1 (Balanced)")
     explore_dataset_sizes(balanced2, "Dataset 2 (Balanced)")
     explore_dataset_sizes(balanced3, "Dataset 3 (Balanced)")
+    explore_dataset_sizes(balanced4, "Dataset 3 (Balanced)")
 
     # 3. Combine Balanced Data
-    combined = pd.concat([balanced1, balanced2, balanced3], ignore_index=True)
+    combined = pd.concat([balanced1, balanced2, balanced3, balanced4], ignore_index=True)
     explore_dataset_sizes(combined, "Combined Balanced Dataset")
 
     split_and_explore_data(combined, DATA_DIR_PATH)
@@ -122,6 +129,12 @@ def random_pan(img, steering):
     img = cv2.warpAffine(img, M, (w, h))
     return img, steering
 
+def random_brightness(img):
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+    ratio = 1.0 + (np.random.rand() - 0.5) * 0.4
+    hsv[:, :, 2] = np.clip(hsv[:, :, 2] * ratio, 0, 255)
+    return cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
+
 # 
 def batch_generator(image_paths, steerings, batch_size, is_training):
     while True:
@@ -144,6 +157,10 @@ def batch_generator(image_paths, steerings, batch_size, is_training):
                 if np.random.rand() < 0.5:
                     img = cv2.flip(img, 1)
                     steering = -steering
+
+                if np.random.rand() < 0.5:
+                    img = random_brightness(img)
+
 
             img = img_preprocess(img)   
             batch_img.append(img)
