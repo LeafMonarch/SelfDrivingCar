@@ -16,7 +16,7 @@ from tensorflow.keras.optimizers import Adam
 
 
 num_bins = 25
-samples_per_bin = 300
+samples_per_bin = 400
 
 CROP_TOP = 24
 CROP_BOTTOM = 7
@@ -34,6 +34,8 @@ def main():
     # 1. Load Data
     data1 = load_data(DATA_DIR_PATH, 'driving_log.csv')
     data2 = load_data(DATA_DIR_PATH, 'driving_log_2.csv')
+    data3 = load_data(DATA_DIR_PATH, 'driving_log_3.csv')   # 3 forward-facing, 3 forward-facing zig-zag (10 km/h)
+    data4 = load_data(DATA_DIR_PATH, 'driving_log_4.csv')   # 3 backward-facing, 3 backward-facing zig-zag (5 km/h)
 
     # 2. Balance Data
 
@@ -47,11 +49,23 @@ def main():
     balanced2 = balance_data(data2, bins2)
     plot_balanced_data(balanced2, centre2, title='Dataset 2 - after balancing')
 
+    # Dataset 3
+    bins3, centre3 = bin_and_plot_data(data3, title='Dataset 3 - before balancing')
+    balanced3 = balance_data(data3, bins3)
+    plot_balanced_data(balanced3, centre3, title='Dataset 3 - after balancing')
+
+    # Dataset 4
+    bins4, centre4 = bin_and_plot_data(data4, title='Dataset 4 - before balancing')
+    balanced4 = balance_data(data4, bins4)
+    plot_balanced_data(balanced4, centre4, title='Dataset 4 - after balancing')
+
     explore_dataset_sizes(balanced1, "Dataset 1 (Balanced)")
     explore_dataset_sizes(balanced2, "Dataset 2 (Balanced)")
+    explore_dataset_sizes(balanced3, "Dataset 3 (Balanced)")
+    explore_dataset_sizes(balanced4, "Dataset 3 (Balanced)")
 
     # 3. Combine Balanced Data
-    combined = pd.concat([balanced1, balanced2], ignore_index=True)
+    combined = pd.concat([balanced1, balanced2, balanced3, balanced4], ignore_index=True)
     explore_dataset_sizes(combined, "Combined Balanced Dataset")
 
     split_and_explore_data(combined, DATA_DIR_PATH)
@@ -74,6 +88,7 @@ def nvidia_model(input_shape=(66, 200, 3), lr=1e-3):
     model.add(Conv2D(64, (3, 3), activation='elu'))
     model.add(Flatten())
     model.add(Dense(100, activation='elu'))
+    model.add(Dropout(0.5))
     model.add(Dense(50, activation='elu'))
     model.add(Dense(10, activation='elu'))
     model.add(Dense(1))
@@ -98,13 +113,27 @@ def crop_image(img_rgb):
 
 def img_preprocess(img):
     # expects RGB image (H,W,3)
-    img = crop_image(img)              
+    # img = crop_image(img) Temporarily hash out custom crop as we already possess one in the line underneath 
     img = img[60:135, :, :]            
     img = cv2.cvtColor(img, cv2.COLOR_RGB2YUV)
     img = cv2.GaussianBlur(img, (3, 3), 0)
     img = cv2.resize(img, (200, 66))
     img = img.astype(np.float32) / 255.0
     return img
+
+def random_pan(img, steering):
+    h, w = img.shape[:2]
+    tx = np.random.randint(-50, 50)
+    steering += tx * 0.0015  # recovery correction
+    M = np.float32([[1, 0, tx], [0, 1, 0]])
+    img = cv2.warpAffine(img, M, (w, h))
+    return img, steering
+
+def random_brightness(img):
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+    ratio = 1.0 + (np.random.rand() - 0.5) * 0.4
+    hsv[:, :, 2] = np.clip(hsv[:, :, 2] * ratio, 0, 255)
+    return cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
 
 # 
 def batch_generator(image_paths, steerings, batch_size, is_training):
@@ -121,9 +150,17 @@ def batch_generator(image_paths, steerings, batch_size, is_training):
                 img = (img * 255).astype(np.uint8)
 
             # flip augmentation
-            if is_training and np.random.rand() < 0.5:
-                img = cv2.flip(img, 1)
-                steering = -steering
+            if is_training:
+                if np.random.rand() < 0.5:
+                    img, steering = random_pan(img, steering)
+
+                if np.random.rand() < 0.5:
+                    img = cv2.flip(img, 1)
+                    steering = -steering
+
+                if np.random.rand() < 0.5:
+                    img = random_brightness(img)
+
 
             img = img_preprocess(img)   
             batch_img.append(img)
@@ -145,8 +182,8 @@ def train_and_save_model(model, data, datadir):
     print(model.summary())
     history = model.fit(
         batch_generator(X_train, y_train, 100, 1),
-        steps_per_epoch=300,
-        epochs=2,
+        steps_per_epoch=1000,
+        epochs=10,
         validation_data=batch_generator(X_valid, y_valid, 100, 0),
         validation_steps=200,
         verbose=1,
@@ -275,25 +312,37 @@ def load_steering_img(datadir, data):
     img_dir_2 = os.path.join(base_dir, "IMG_2")
 
     missing = 0
+    correction = 0.2 # recovery strength
 
     for i in range(len(data)):
         indexed_data = data.iloc[i]
         center = str(indexed_data.iloc[0]).strip()
+        left = str(indexed_data.iloc[1]).strip()
+        right = str(indexed_data.iloc[2]).strip()
         steering = float(indexed_data.iloc[3])
 
         center_file = path_leaf(center)
+        left_file = path_leaf(left)
+        right_file = path_leaf(right)
 
-        p1 = os.path.join(img_dir_1, center_file)
-        p2 = os.path.join(img_dir_2, center_file)
+        entries = [
+            (center_file, steering),
+            (left_file, steering + correction),
+            (right_file, steering - correction)
+        ]
 
-        if os.path.exists(p1):
-            image_path.append(p1)
-            steerings.append(steering)
-        elif os.path.exists(p2):
-            image_path.append(p2)
-            steerings.append(steering)
-        else:
-            missing += 1
+        for img_file, angle in entries:
+            p1 = os.path.join(img_dir_1, img_file)
+            p2 = os.path.join(img_dir_2, img_file)
+
+            if os.path.exists(p1):
+                image_path.append(p1)
+                steerings.append(angle)
+            elif os.path.exists(p2):
+                image_path.append(p2)
+                steerings.append(angle)
+            else:
+                missing += 1
 
     image_paths = np.asarray(image_path)
     steerings = np.array(steerings)
