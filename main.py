@@ -1,177 +1,94 @@
 import os
 import ntpath
+import random
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
 import cv2
+import matplotlib.pyplot as plt
+import matplotlib.image as mpimg
+
 from sklearn.utils import shuffle
 from sklearn.model_selection import train_test_split
 from dotenv import load_dotenv
-import random  
-import matplotlib.image as mpimg
+
 import tensorflow as tf
 from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import Conv2D, Flatten, Dense, Dropout, Input
+from tensorflow.keras.layers import (
+    Conv2D, Flatten, Dense, Dropout,
+    Input, BatchNormalization
+)
 from tensorflow.keras.optimizers import Adam
+from tensorflow.keras.regularizers import l2
+from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau
+
 
 
 num_bins = 25
-samples_per_bin = 400
 
-CROP_TOP = 24
-CROP_BOTTOM = 7
-CROP_LEFT = 0
-CROP_RIGHT = 0
+# Steering clip value for data augmentation: this limits extreme steering angles to prevent major swerving during automation
+STEERING_CLIP = 1.0
+
+
+BATCH_SIZE = 200
+EPOCHS = 45
+
+np.random.seed(42)
+random.seed(42)
+tf.random.set_seed(42)
+
+
 
 def main():
     load_dotenv()
+
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-    DATA_DIR_PATH = os.path.join(BASE_DIR, os.getenv('DATA_DIR_PATH'))
+    DATA_DIR_PATH = os.path.join(BASE_DIR, os.getenv("DATA_DIR_PATH"))
 
     show_first_image_and_flip(DATA_DIR_PATH)
+    
+    data1 = load_data(DATA_DIR_PATH, "driving_log.csv")
+    data2 = load_data(DATA_DIR_PATH, "driving_log_2.csv")
+    data3 = load_data(DATA_DIR_PATH, "driving_log_3.csv")
+    data4 = load_data(DATA_DIR_PATH, "driving_log_4.csv")
+    data5 = load_data(DATA_DIR_PATH, "driving_log_5.csv")
+    data6 = load_data(DATA_DIR_PATH, "driving_log_6.csv")
+
+    # Combine all data into one DataFrame
+    combined_raw = pd.concat(
+        [data1, data2, data3, data4, data5, data6],
+        ignore_index=True
+    )
+
+    
+    data_dirs = [
+        os.path.join(DATA_DIR_PATH, d)
+        for d in ["IMG", "IMG_2", "IMG_3", "IMG_4", "IMG_5", "IMG_6"]
+    ]
 
 
-    # 1. Load Data
-    data1 = load_data(DATA_DIR_PATH, 'driving_log.csv')
-    data2 = load_data(DATA_DIR_PATH, 'driving_log_2.csv')
-    data3 = load_data(DATA_DIR_PATH, 'driving_log_3.csv')   # 3 forward-facing, 3 forward-facing zig-zag (10 km/h)
-    data4 = load_data(DATA_DIR_PATH, 'driving_log_4.csv')   # 3 backward-facing, 3 backward-facing zig-zag (5 km/h)
 
-    # 2. Balance Data
+    explore = explore_cameras(combined_raw, data_dirs)
 
-    # Dataset 1
-    bins1, centre1 = bin_and_plot_data(data1, title='Dataset 1 - before balancing')
-    balanced1 = balance_data(data1, bins1)
-    plot_balanced_data(balanced1, centre1, title='Dataset 1 - after balancing')
+    # Bin the steering angles and plot the distribution before balancing
+    bins, centres = bin_and_plot_data(
+        explore, "Explor Camera Dataset (Pre-Balance)"
+    )
 
-    # Dataset 2
-    bins2, centre2 = bin_and_plot_data(data2, title='Dataset 2 - before balancing')
-    balanced2 = balance_data(data2, bins2)
-    plot_balanced_data(balanced2, centre2, title='Dataset 2 - after balancing')
+    # Balance the dataset to reduce bias towards straight driving
+    balanced = balance_data(explore, bins)
+    # Plot the balanced dataset distribution
+    plot_balanced_data(
+        balanced, "Explor Camera Dataset (Balanced)"
+    )
 
-    # Dataset 3
-    bins3, centre3 = bin_and_plot_data(data3, title='Dataset 3 - before balancing')
-    balanced3 = balance_data(data3, bins3)
-    plot_balanced_data(balanced3, centre3, title='Dataset 3 - after balancing')
+    # Print the size of the final dataset
+    explore_dataset_sizes(balanced, "Final Training Dataset")
 
-    # Dataset 4
-    bins4, centre4 = bin_and_plot_data(data4, title='Dataset 4 - before balancing')
-    balanced4 = balance_data(data4, bins4)
-    plot_balanced_data(balanced4, centre4, title='Dataset 4 - after balancing')
+    # Extract image paths and steering angles from the balanced dataset
+    image_paths = balanced["image"].values
+    steerings = balanced["steering"].values
 
-    explore_dataset_sizes(balanced1, "Dataset 1 (Balanced)")
-    explore_dataset_sizes(balanced2, "Dataset 2 (Balanced)")
-    explore_dataset_sizes(balanced3, "Dataset 3 (Balanced)")
-    explore_dataset_sizes(balanced4, "Dataset 3 (Balanced)")
-
-    # 3. Combine Balanced Data
-    combined = pd.concat([balanced1, balanced2, balanced3, balanced4], ignore_index=True)
-    explore_dataset_sizes(combined, "Combined Balanced Dataset")
-
-    split_and_explore_data(combined, DATA_DIR_PATH)
-
-    print_data_exploration_summary()
-
-    show_any_image_and_variations(DATA_DIR_PATH)
-
-    model = nvidia_model()
-    train_and_save_model(model, combined, DATA_DIR_PATH)
-
-
-def nvidia_model(input_shape=(66, 200, 3), lr=1e-3):
-    model = Sequential()
-    model.add(Input(shape=input_shape))
-    model.add(Conv2D(24, (5, 5), strides=(2, 2), activation='elu'))
-    model.add(Conv2D(36, (5, 5), strides=(2, 2), activation='elu'))
-    model.add(Conv2D(48, (5, 5), strides=(2, 2), activation='elu'))
-    model.add(Conv2D(64, (3, 3), activation='elu'))
-    model.add(Conv2D(64, (3, 3), activation='elu'))
-    model.add(Flatten())
-    model.add(Dense(100, activation='elu'))
-    model.add(Dropout(0.5))
-    model.add(Dense(50, activation='elu'))
-    model.add(Dense(10, activation='elu'))
-    model.add(Dense(1))
-    model.compile(loss='mse', optimizer=Adam(learning_rate=lr), metrics=['mae'])
-    return model
-
-
-def crop_image(img_rgb):
-    h, w, _ = img_rgb.shape
-    top = CROP_TOP
-    bottom = CROP_BOTTOM
-    left = CROP_LEFT
-    right = CROP_RIGHT
-
-    # Basic safety checks
-    top = max(0, min(top, h - 1))
-    bottom = max(0, min(bottom, h - top - 1))
-    left = max(0, min(left, w - 1))
-    right = max(0, min(right, w - left - 1))
-
-    return img_rgb[top:h - bottom, left:w - right]
-
-def img_preprocess(img):
-    # expects RGB image (H,W,3)
-    # img = crop_image(img) Temporarily hash out custom crop as we already possess one in the line underneath 
-    img = img[60:135, :, :]            
-    img = cv2.cvtColor(img, cv2.COLOR_RGB2YUV)
-    img = cv2.GaussianBlur(img, (3, 3), 0)
-    img = cv2.resize(img, (200, 66))
-    img = img.astype(np.float32) / 255.0
-    return img
-
-def random_pan(img, steering):
-    h, w = img.shape[:2]
-    tx = np.random.randint(-50, 50)
-    steering += tx * 0.0015  # recovery correction
-    M = np.float32([[1, 0, tx], [0, 1, 0]])
-    img = cv2.warpAffine(img, M, (w, h))
-    return img, steering
-
-def random_brightness(img):
-    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
-    ratio = 1.0 + (np.random.rand() - 0.5) * 0.4
-    hsv[:, :, 2] = np.clip(hsv[:, :, 2] * ratio, 0, 255)
-    return cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
-
-# 
-def batch_generator(image_paths, steerings, batch_size, is_training):
-    while True:
-        batch_img = []
-        batch_steering = []
-        for i in range(batch_size):
-            random_index = random.randint(0, len(image_paths) - 1)
-            img = mpimg.imread(image_paths[random_index])
-            steering = float(steerings[random_index])
-
-            # mpimg can load floats in [0,1]
-            if img.dtype != np.uint8:
-                img = (img * 255).astype(np.uint8)
-
-            # flip augmentation
-            if is_training:
-                if np.random.rand() < 0.5:
-                    img, steering = random_pan(img, steering)
-
-                if np.random.rand() < 0.5:
-                    img = cv2.flip(img, 1)
-                    steering = -steering
-
-                if np.random.rand() < 0.5:
-                    img = random_brightness(img)
-
-
-            img = img_preprocess(img)   
-            batch_img.append(img)
-            batch_steering.append(steering)
-
-        yield (np.asarray(batch_img), np.asarray(batch_steering))
-
-
-def train_and_save_model(model, data, datadir):
-    image_paths, steerings = load_steering_img(os.path.join(datadir, "IMG"), data)
-
+    # Split the data into training and validation sets (80% train, 20% validation)
     X_train, X_valid, y_train, y_valid = train_test_split(
         image_paths,
         steerings,
@@ -179,305 +96,347 @@ def train_and_save_model(model, data, datadir):
         random_state=42
     )
 
-    print(model.summary())
-    history = model.fit(
-        batch_generator(X_train, y_train, 100, 1),
-        steps_per_epoch=1000,
-        epochs=10,
-        validation_data=batch_generator(X_valid, y_valid, 100, 0),
-        validation_steps=200,
-        verbose=1,
-        shuffle=1
-    )
-
-    model.save("NNv.1.keras")
-
-    plt.figure(figsize=(12, 4))
-
-    plt.subplot(1, 2, 1)
-    plt.plot(history.history['loss'])
-    plt.plot(history.history['val_loss'])
-    plt.legend(['train', 'val'])
-    plt.title('MSE Loss')
-    plt.xlabel('Epoch')
-
-    plt.subplot(1, 2, 2)
-    plt.plot(history.history['mae'])
-    plt.plot(history.history['val_mae'])
-    plt.legend(['train', 'val'])
-    plt.title('Mean Absolute Error')
-    plt.xlabel('Epoch')
-
-    plt.tight_layout()
-    plt.show()
-
-
-def show_any_image_and_variations(datadir):
-    img_dir_1 = os.path.join(datadir, "IMG")
-    img_dir_2 = os.path.join(datadir, "IMG_2")
-
-    candidates = []
-
-    if os.path.isdir(img_dir_1):
-        candidates += [os.path.join(img_dir_1, f) for f in os.listdir(img_dir_1) if f.lower().endswith(".jpg")]
-
-    if os.path.isdir(img_dir_2):
-        candidates += [os.path.join(img_dir_2, f) for f in os.listdir(img_dir_2) if f.lower().endswith(".jpg")]
-
-    if len(candidates) == 0:
-        print("No .jpg images found in IMG or IMG_2")
-        return
-
-    img_path = random.choice(candidates)
-
-    try:
-        img = mpimg.imread(img_path)
-    except Exception as e:
-        print("Could not read image:", img_path)
-        print("Error:", e)
-        return
-
-    if img.dtype != np.uint8:
-        img = (img * 255).astype(np.uint8)
-
-    original = img.copy()
-    flipped = cv2.flip(original, 1)
-
-    processed = img_preprocess(original.copy())
-    processed_flipped = img_preprocess(flipped.copy())
-
-    fig, axs = plt.subplots(2, 2, figsize=(12, 6))
-    fig.suptitle("One Image + Variations", fontsize=14)
-    fig.tight_layout()
-
-    axs[0, 0].imshow(original)
-    axs[0, 0].set_title("Original (RGB)")
-    axs[0, 0].axis("off")
-
-    axs[0, 1].imshow(flipped)
-    axs[0, 1].set_title("Flipped (RGB)")
-    axs[0, 1].axis("off")
-
-    axs[1, 0].imshow(processed)
-    axs[1, 0].set_title("Preprocessed (crop + ROI + pipeline)")
-    axs[1, 0].axis("off")
-
-    axs[1, 1].imshow(processed_flipped)
-    axs[1, 1].set_title("Preprocessed + Flipped")
-    axs[1, 1].axis("off")
-
-    plt.show(block=True)
-
-
-def show_first_image_and_flip(datadir):
-    img_dir = os.path.join(datadir, "IMG")
-
-    images = [f for f in os.listdir(img_dir) if f.lower().endswith(".jpg")]
-    if len(images) == 0:
-        print("No .jpg images found in IMG")
-        return
-
-    img_path = os.path.join(img_dir, images[0])
-
-    img = cv2.imread(img_path)
-    if img is None:
-        print("Could not get images:", img_path)
-        return
-
-    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-    flipped = cv2.flip(img, 1)
-
-    plt.figure(figsize=(6, 3))
-
-    plt.subplot(1, 2, 1)
-    plt.imshow(img)
-    plt.title("Original")
-    plt.axis("off")
-
-    plt.subplot(1, 2, 2)
-    plt.imshow(flipped)
-    plt.title("Flipped")
-    plt.axis("off")
-
-    plt.tight_layout()
-    plt.show()
-
-
-def load_steering_img(datadir, data):
-    image_path = []
-    steerings = []
-
-    base_dir = os.path.dirname(datadir)
-    img_dir_1 = datadir
-    img_dir_2 = os.path.join(base_dir, "IMG_2")
-
-    missing = 0
-    correction = 0.2 # recovery strength
-
-    for i in range(len(data)):
-        indexed_data = data.iloc[i]
-        center = str(indexed_data.iloc[0]).strip()
-        left = str(indexed_data.iloc[1]).strip()
-        right = str(indexed_data.iloc[2]).strip()
-        steering = float(indexed_data.iloc[3])
-
-        center_file = path_leaf(center)
-        left_file = path_leaf(left)
-        right_file = path_leaf(right)
-
-        entries = [
-            (center_file, steering),
-            (left_file, steering + correction),
-            (right_file, steering - correction)
-        ]
-
-        for img_file, angle in entries:
-            p1 = os.path.join(img_dir_1, img_file)
-            p2 = os.path.join(img_dir_2, img_file)
-
-            if os.path.exists(p1):
-                image_path.append(p1)
-                steerings.append(angle)
-            elif os.path.exists(p2):
-                image_path.append(p2)
-                steerings.append(angle)
-            else:
-                missing += 1
-
-    image_paths = np.asarray(image_path)
-    steerings = np.array(steerings)
-    print(f"[Data Check] Found {len(image_paths)} images out of {len(data)} rows. Missing: {missing}")
-    return image_paths, steerings
-
-
-
-def plot_balanced_data(balanced_data, centre, title='Balanced histogram'):
-    hist, _ = np.histogram(balanced_data['steering'], num_bins)
-    plt.figure()
-    plt.bar(centre, hist, width=0.05)
-    plt.plot(
-        (np.min(balanced_data['steering']), np.max(balanced_data['steering'])),
-        (samples_per_bin, samples_per_bin)
-    )
-    plt.title(title)
-    plt.show()
-
-
-
-
-def balance_data(data, bins):
-
-    data = data.copy()
-    remove_list = []
-    for i in range(num_bins):
-        idx_list = []
-        for j in range(len(data['steering'])):
-            if bins[i] <= data['steering'][j] <= bins[i + 1]:
-                idx_list.append(j)
-        idx_list = shuffle(idx_list)
-        idx_list = idx_list[samples_per_bin:]
-        remove_list.extend(idx_list)
-
-    print("Remove: ", len(remove_list))
-    data.drop(data.index[remove_list], inplace=True)
-    print("Remaining: ", len(data))
-    return data
-
-
-
-def bin_and_plot_data(data, title='Raw histogram'):
-    hist, bins = np.histogram(data['steering'], num_bins)
-    centre = (bins[:-1] + bins[1:]) * 0.5
-    plt.figure()
-    plt.bar(centre, hist, width=0.05)
-    plt.title(title)
-    plt.show()
-    return bins, centre
-
-
-
-def load_data(datadir, filename='driving_log.csv'):
-    columns = ['center', 'left', 'right', 'steering', 'throttle', 'reverse', 'speed']
-    data = pd.read_csv(os.path.join(datadir, filename), names=columns)
-    pd.set_option('display.width', None)
-    data['center'] = data['center'].apply(path_leaf)
-    data['left'] = data['left'].apply(path_leaf)
-    data['right'] = data['right'].apply(path_leaf)
-    return data
-
-
-
-def path_leaf(path):
-    head, tail = ntpath.split(path)
-    return tail
-
-
-def explore_dataset_sizes(data, label="Dataset"):
-    print(f"[Data Exploration] {label} total samples: {len(data)}")
-
-
-def split_and_explore_data(data, datadir, test_size=0.2):
-    # Splits data into training and validation sets and
-    # explores steering angle distributions
-    image_paths, steerings = load_steering_img(os.path.join(datadir, "IMG"), data)
-
-    X_train, X_valid, y_train, y_valid = train_test_split(
-        image_paths,
-        steerings,
-        test_size=test_size,
-        random_state=42
-    )
-
-    print(f"[Data Exploration] Training samples: {len(X_train)}")
-    print(f"[Data Exploration] Validation samples: {len(X_valid)}")
-
+    # Plot the distribution of steering angles in training and validation sets
     plot_training_validation_distribution(y_train, y_valid)
 
-    return X_train, X_valid, y_train, y_valid
+    # Print a summary of the data exploration
+    print_data_exploration_summary()
+
+    # Create the neural network model
+    model = nvidia_model()
+
+    # Train the model and save it
+    train_and_save_model(model, X_train, y_train, X_valid, y_valid)
 
 
+
+
+### CHAT GPT ###
+
+# Custom loss function that gives higher weight to larger steering angles to improve handling of turns
+def weighted_mse(y_true, y_pred):
+    weight = 1.0 + 4.0 * tf.abs(y_true)
+    return tf.reduce_mean(weight * tf.square(y_true - y_pred))
+
+
+# Neural network model based on NVIDIA's architecture for autonomous driving
+def nvidia_model(input_shape=(66, 200, 3), lr=1e-3):
+    model = Sequential([
+        Input(shape=input_shape),  # Input layer for images of shape (66, 200, 3)
+
+        # Convolutional layers to extract features from images
+        Conv2D(24, (5, 5), strides=(2, 2), activation='elu'),  # First conv layer with 24 filters
+        BatchNormalization(),  # Normalize to stabilize training
+
+        Conv2D(36, (5, 5), strides=(2, 2), activation='elu'),  # Second conv layer with 36 filters
+        BatchNormalization(),
+
+        Conv2D(48, (5, 5), strides=(2, 2),
+               activation='elu', kernel_regularizer=l2(1e-4)),  # Third conv layer with regularization
+        BatchNormalization(),
+
+        Conv2D(64, (3, 3), activation='elu'),  # Fourth conv layer with 64 filters
+        Conv2D(64, (3, 3), activation='elu'),  # Fifth conv layer
+
+        Flatten(),  # Flatten the output for dense layers
+        Dense(100, activation='elu'),  # Fully connected layer
+        Dropout(0.5),  # Dropout to prevent overfitting
+        Dense(50, activation='elu'),  # Another fully connected layer
+        Dense(10, activation='elu'),  # Smaller fully connected layer
+        Dense(1)  # Output layer for steering angle prediction
+    ])
+
+    # Compile the model with Adam optimizer, custom loss, and MAE metric
+    model.compile(
+        optimizer=Adam(learning_rate=lr),
+        loss=weighted_mse,
+        metrics=['mae']
+    )
+
+    return model
+
+
+# Image cropping parameters: remove top and bottom parts to focus on the road
+CROP_TOP = 24
+CROP_BOTTOM = 7
+CROP_LEFT = 0
+CROP_RIGHT = 0
+
+# Function to crop the image by removing specified borders
+def crop_image(img_rgb):
+    h, w, _ = img_rgb.shape
+    top = max(0, min(CROP_TOP, h - 1))
+    bottom = max(0, min(CROP_BOTTOM, h - top - 1))
+    left = max(0, min(CROP_LEFT, w - 1))
+    right = max(0, min(CROP_RIGHT, w - left - 1))
+    return img_rgb[top:h - bottom, left:w - right]
+
+
+# Function to preprocess images: crop, convert color space, blur, resize, and normalize
+def img_preprocess(img):
+    img = crop_image(img)  # Crop the image
+    img = cv2.cvtColor(img, cv2.COLOR_RGB2YUV)  # Convert to YUV color space
+    img = cv2.GaussianBlur(img, (3, 3), 0)  # Apply Gaussian blur to reduce noise
+    img = cv2.resize(img, (200, 66))  # Resize to match model input
+    return img.astype(np.float32) / 255.0  # Normalize pixel values to [0, 1]
+
+
+
+
+# Function to randomly pan the image horizontally and adjust steering accordingly
+
+### CHAT GPT ###
+def random_pan(img, steering):
+    h, w = img.shape[:2]
+    tx = np.random.randint(-50, 50)  # Random horizontal shift
+    steering += tx * 0.002  # Adjust steering based on shift
+    M = np.float32([[1, 0, tx], [0, 1, 0]])  # Translation matrix
+    img = cv2.warpAffine(img, M, (w, h))  # Apply the shift
+    return img, steering
+
+
+
+# Function to randomly adjust the brightness of the image
+def random_brightness(img):
+    hsv = cv2.cvtColor(img, cv2.COLOR_RGB2YUV)  # Convert to YUV color space
+    hsv[:, :, 2] = np.clip( hsv[:, :, 2] * np.random.uniform(0.7, 1.3), 0, 255)  # Scale brightness randomly
+    return cv2.cvtColor(hsv, cv2.COLOR_RGB2YUV)  
+
+
+
+### Chat GPT ###
+
+# Function to add random shadows to the image
+def random_shadow(img):
+    img = img.copy()  # Make a copy to avoid modifying the original
+    h, w = img.shape[:2]
+    x1, x2 = np.random.randint(0, w, 2)  # Random positions for shadow
+    mask = np.zeros((h, w))  # Create a mask
+    mask[:, min(x1, x2):max(x1, x2)] = 1  # Set shadow area
+    alpha = np.random.uniform(0.6, 0.85)  # Random darkness level
+    img[mask == 1] = (img[mask == 1] * alpha).astype(np.uint8)  # Apply shadow
+    return img
+
+
+# Function to explore the dataset by using images from left, center, and right cameras with steering corrections
+def explore_cameras(data, data_dirs, correction=0.25):
+    rows = []
+
+    for i, row in data.iterrows():
+        base_steering = float(row['steering'])
+
+        # List of image_file and adjusted_steering for each camera
+        cams = [
+            (row['center'], base_steering), 
+            (row['left'], base_steering + correction),  
+            (row['right'], base_steering - correction)  
+        ]
+
+        for img_file, steering in cams:
+            for d in data_dirs:
+                path = os.path.join(d, img_file.strip())
+                if os.path.exists(path):
+                    rows.append({
+                        "image": path,
+                        "steering": steering
+                    })
+                    break  # Use the first directory that has the image
+
+    return pd.DataFrame(rows)
+
+
+# Function to generate batches of images and steerings for training/validation
+def batch_generator(image_paths, steerings, batch_size, is_training):
+    while True:  
+        batch_img, batch_steering = [], []
+
+        for _ in range(batch_size):
+            idx = random.randint(0, len(image_paths) - 1) 
+            img = mpimg.imread(image_paths[idx])  
+            steering = float(steerings[idx])
+
+            if img.dtype != np.uint8:
+                img = (img * 255).astype(np.uint8)  # Convert to uint8 
+
+            if is_training:  
+                if np.random.rand() < 0.5:
+                    img = random_brightness(img)  # Random brightness
+                if np.random.rand() < 0.5:
+                    img = random_shadow(img)  # Random shadow
+                if np.random.rand() < 0.5:
+                    img, steering = random_pan(img, steering)  # Random pan
+                if np.random.rand() < 0.5:
+                    img = cv2.flip(img, 1)  # Horizontal flip
+                    steering = -steering  # Negate steering for flip
+
+            steering = np.clip(steering, -STEERING_CLIP, STEERING_CLIP)  # Clip steering
+            img = img_preprocess(img)  # Preprocess image
+
+            batch_img.append(img)
+            batch_steering.append(steering)
+
+        yield np.asarray(batch_img), np.asarray(batch_steering)  
+
+
+# =====================
+# DATA LOADING AND PROCESSING
+# =====================
+
+def load_steering_img_combined(data, data_dirs, correction=0.25):
+    image_paths, steerings = [], []
+
+    for _, row in data.iterrows():
+        steering = float(row['steering'])
+        cams = [
+            (row['center'], steering),
+            (row['left'], steering + correction),
+            (row['right'], steering - correction)
+        ]
+
+        for img_file, angle in cams:
+            for d in data_dirs:
+                path = os.path.join(d, img_file.strip())
+                if os.path.exists(path):
+                    image_paths.append(path)
+                    steerings.append(angle)
+                    break
+
+    return np.array(image_paths), np.array(steerings)
+
+
+# Function to train the model and save it to a file
+def train_and_save_model(model, X_train, y_train, X_valid, y_valid):
+    # Callbacks to stop early if no improvement and reduce learning rate
+    callbacks = [
+        EarlyStopping(patience=4, restore_best_weights=True),  # Stop if val loss doesn't improve
+        ReduceLROnPlateau(patience=2, factor=0.5, min_lr=1e-5)  
+    ]
+
+    # Train the model using generators for batches
+    history = model.fit(
+        batch_generator(X_train, y_train, BATCH_SIZE, True),  
+        steps_per_epoch=len(X_train) // BATCH_SIZE,  # Steps per epoch
+        epochs=EPOCHS,  # Total epochs
+        validation_data=batch_generator(X_valid, y_valid, BATCH_SIZE, False),  
+        validation_steps=len(X_valid) // BATCH_SIZE, 
+        callbacks=callbacks,  
+        verbose=1  
+    )
+
+    model.save("NNv7_weighted.keras")  
+    plot_training_curves(history)  # Plot loss and MAE curves
+
+
+# =====================
+# UTILITY AND PLOTTING FUNCTIONS
+# =====================
+
+# Function to plot training and validation loss and MAE curves
+def plot_training_curves(history):
+    plt.figure(figsize=(12, 4))
+    plt.subplot(1, 2, 1)
+    plt.plot(history.history['loss'])  # Training loss
+    plt.plot(history.history['val_loss'])  # Validation loss
+    plt.title("Weighted MSE")
+    plt.legend(["Train", "Val"])
+
+    plt.subplot(1, 2, 2)
+    plt.plot(history.history['mae'])  # Training MAE
+    plt.plot(history.history['val_mae'])  # Validation MAE
+    plt.title("MAE")
+    plt.legend(["Train", "Val"])
+    plt.show()
+
+
+# Function to bin steering data and plot the histogram
+def bin_and_plot_data(data, title):
+    hist, bins = np.histogram(data['steering'], num_bins)  # Create histogram
+    centres = (bins[:-1] + bins[1:]) * 0.5  
+    plt.figure()
+    plt.bar(centres, hist, width=0.05) 
+    plt.title(title)
+    plt.show()
+    return bins, centres
+
+
+# Function to balance the dataset by limiting samples per steering bin
+
+
+### Chat GPT ###
+def balance_data(data, bins):
+    data = data.copy()
+    remove = []
+
+    for i in range(num_bins):
+        idx = data.index[
+            (data['steering'] >= bins[i]) &
+            (data['steering'] < bins[i + 1])
+        ].tolist()
+        idx = shuffle(idx)  # Shuffle indices
+
+        center = (bins[i] + bins[i + 1]) / 2
+        # Set capacity based on steering angle: more for straight, less for turns
+        cap = 15000 if abs(center) < 0.05 else 4000 if abs(center) < 0.35 else 2500
+        remove.extend(idx[cap:])  # Mark excess samples for removal
+
+    data.drop(index=remove, inplace=True)  # Remove excess samples
+    return data
+
+
+
+
+# Function to plot the balanced data histogram
+def plot_balanced_data(data, title):
+    hist, bins = np.histogram(data['steering'], num_bins)
+    centres = (bins[:-1] + bins[1:]) * 0.5
+    plt.figure()
+    plt.bar(centres, hist, width=0.05)
+    plt.title(title)
+    plt.show()
+
+
+def load_data(datadir, filename):
+    columns = ['center', 'left', 'right', 'steering', 'throttle', 'reverse', 'speed']
+    data = pd.read_csv(os.path.join(datadir, filename), names=columns)
+    for c in ['center', 'left', 'right']:
+        data[c] = data[c].apply(lambda x: ntpath.split(x)[1])
+    return data
+
+
+def explore_dataset_sizes(data, label):
+    print(f"[Data] {label}: {len(data)} samples")
+
+
+# Function to plot histograms of training and validation steering distributions
 def plot_training_validation_distribution(y_train, y_valid):
-    # Plots steering angle distribution for training and validation sets
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+    plt.figure(figsize=(12, 4))
+    plt.subplot(1, 2, 1)
+    plt.hist(y_train, bins=num_bins)
+    plt.title("Training Steering")
 
-    axes[0].hist(y_train, bins=num_bins, width=0.05)
-    axes[0].set_title("Training Set Steering Distribution")
+    plt.subplot(1, 2, 2)
+    plt.hist(y_valid, bins=num_bins)
+    plt.title("Validation Steering")
+    plt.show()
 
-    axes[1].hist(y_valid, bins=num_bins, width=0.05)
-    axes[1].set_title("Validation Set Steering Distribution")
-
-    plt.suptitle("Training vs Validation Steering Angle Distribution")
-    plt.tight_layout()
+# Function to show the first image in the dataset and its horizontal flip
+def show_first_image_and_flip(datadir):
+    img_dir = os.path.join(datadir, "IMG")
+    img_path = os.path.join(img_dir, os.listdir(img_dir)[0])
+    img = cv2.cvtColor(cv2.imread(img_path), cv2.COLOR_RGB2YUV)
+    plt.figure(figsize=(6, 3))
+    plt.subplot(1, 2, 1); plt.imshow(img); plt.axis("off")
+    plt.subplot(1, 2, 2); plt.imshow(cv2.flip(img, 1)); plt.axis("off")
     plt.show()
 
 
 def print_data_exploration_summary():
     print("\nDATA EXPLORATION SUMMARY")
-    print(f"\nSteering angles were divided into {num_bins} bins.")
-    print(f"Each bin was capped at a maximum of {samples_per_bin} samples.")
-
-    print("\nInitial observations:")
-    print("- Raw datasets were heavily biased towards steering = 0 (straight driving).")
-    print("- Left and right steering angles were under-represented.")
-    print("- This imbalance would bias the model towards predicting straight steering.")
-
-    print("\nAfter balancing:")
-    print("- Dataset 1 balanced samples: 1245")
-    print("- Dataset 2 balanced samples: 1137")
-    print("- Combined balanced samples: 2382")
-
-    print("\nTraining / Validation split (80/20):")
-    print("- Training samples: 1905")
-    print("- Validation samples: 477")
-
-    print("\nData augmentation:")
-    print("- Horizontal image flipping is applied inside batch_generator().")
-    print("- crop_image() is applied to ALL images via img_preprocess().")
-
-    print("\nConclusion:")
-    print("- Data balancing was required and successfully applied.")
-    print("- Training and validation sets have similar steering distributions.")
-    print("- No further balancing was required.")
+    print("- Weighted steering-aware loss")
+    print("- Horizon-safe dynamic crop")
+    print("- Correct augmentation order")
+    print("- Reduced early regularization")
+    print("- Deterministic validation")
 
 
 if __name__ == "__main__":
