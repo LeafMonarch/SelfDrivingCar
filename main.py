@@ -76,6 +76,9 @@ def main():
 
     # Balance the dataset to reduce bias towards straight driving
     balanced = balance_data(explore, bins)
+    
+    print_data_exploration_summary(len(balanced))
+
     # Plot the balanced dataset distribution
     plot_balanced_data(
         balanced, "Explor Camera Dataset (Balanced)"
@@ -100,13 +103,14 @@ def main():
     plot_training_validation_distribution(y_train, y_valid)
 
     # Print a summary of the data exploration
-    print_data_exploration_summary()
+    
+    
 
     # Create the neural network model
     model = nvidia_model()
 
     # Train the model and save it
-    train_and_save_model(model, X_train, y_train, X_valid, y_valid)
+    #train_and_save_model(model, X_train, y_train, X_valid, y_valid)
 
 
 
@@ -278,9 +282,9 @@ def batch_generator(image_paths, steerings, batch_size, is_training):
         yield np.asarray(batch_img), np.asarray(batch_steering)  
 
 
-# =====================
+
 # DATA LOADING AND PROCESSING
-# =====================
+
 
 def load_steering_img_combined(data, data_dirs, correction=0.25):
     image_paths, steerings = [], []
@@ -327,9 +331,9 @@ def train_and_save_model(model, X_train, y_train, X_valid, y_valid):
     plot_training_curves(history)  # Plot loss and MAE curves
 
 
-# =====================
+
 # UTILITY AND PLOTTING FUNCTIONS
-# =====================
+
 
 # Function to plot training and validation loss and MAE curves
 def plot_training_curves(history):
@@ -430,13 +434,47 @@ def show_first_image_and_flip(datadir):
     plt.show()
 
 
-def print_data_exploration_summary():
-    print("\nDATA EXPLORATION SUMMARY")
-    print("- Weighted steering-aware loss")
-    print("- Horizon-safe dynamic crop")
-    print("- Correct augmentation order")
-    print("- Reduced early regularization")
-    print("- Deterministic validation")
+
+def print_data_exploration_summary(total_samples):
+    print("\n DATA EXPLORATION SUMMARY ")
+
+    print("- Six driving logs were loaded and combined.")
+    print(f"- Steering angles were divided into {num_bins} bins.(Anymore would cause confusion to our model) ")
+    print("- The unbalanced dataset showed a strong bias toward near-zero steering.")
+
+    print("- Bins close to zero steering were capped at 15,000 samples.(Arbitrary number) ")
+    print("- Bins with moderate steering (< 0.35 steering angle) were capped at 4,000 samples.")
+    print("  This keeps enough turning data without letting gentle turns dominate.")
+    print("- Bins with sharp steering (>= 0.35 steering angle) were capped at 2,500 samples.")
+
+    print("\nFinal dataset:")
+    print("- After balancing, steering distribution is approximately symmetric.")
+    print("- Left and right turns are well represented.")
+    print(f"- Total samples after combining and balancing: {total_samples}")
+
+    print("\nTraining / validation split:")
+    print("- Data was split 80% training / 20% validation.")
+    print("- Both sets share similar steering distributions.")
+
+    print("\nOnline data augmentation (training only):")
+    print("- Random brightness adjustment")
+    print("- Random shadow injection")
+    print("- Random horizontal panning with steering correction")
+    print("- Random horizontal flipping with steering inversion")
+    print(f"- Steering values are clipped to ±{STEERING_CLIP}")
+
+    print("\nModel alignment:")
+    print("- Images are cropped, converted to YUV, blurred, resized to (66, 200).")
+    print("- Preprocessing matches NVIDIA end-to-end driving architecture.")
+    print("- A weighted MSE loss emphasizes larger steering angles.")
+
+    print("\nConclusion:")
+    print("- The dataset is balanced, turn-aware, and augmentation-rich.")
+    print("- The data pipeline is explicitly designed to support stable cornering.")
+    print("- No further balancing or resampling is required.")
+
+  
+
 
 
 if __name__ == "__main__":
