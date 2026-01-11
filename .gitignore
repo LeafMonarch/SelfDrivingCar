@@ -207,7 +207,12 @@ marimo/_lsp/
 __marimo__/
 
 # Data
-Sim1_Data/
+Sim1_Data/IMG
+Sim1_Data/IMG_2
+Sim1_Data/IMG_3
+Sim1_Data/IMG_4
+Sim1_Data/IMG_5
+Sim1_Data/IMG_6
 
 # Keras model files
 NNv.1.keras
